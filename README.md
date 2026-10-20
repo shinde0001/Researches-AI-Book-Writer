@@ -1,4 +1,4 @@
-# 🤖 Multi-Agent AI Book Writer
+# 🤖 Researches AI Book Writer
 
 ![Python](https://img.shields.io/badge/Python-3.10%2B-blue?style=for-the-badge&logo=python)
 ![Gemini API](https://img.shields.io/badge/Gemini_3.5_Flash_Lite-Powered-orange?style=for-the-badge&logo=google)
