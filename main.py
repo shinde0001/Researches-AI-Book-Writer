@@ -1,42 +1,46 @@
-from config import BookBrief, DEFAULT_BRIEF
-from orchestrator import Orchestrator
+import argparse
 import logging
-from rich.prompt import Prompt
+import sys
+
 from rich.console import Console
+from rich.prompt import IntPrompt, Prompt
 
-# Suppress debug logs from libraries to keep CLI clean
-logging.getLogger("httpx").setLevel(logging.WARNING)
-logging.getLogger("trafilatura").setLevel(logging.WARNING)
+from config import DEFAULT_PAPERS, MIN_PAPERS
+from models.analysis import ResearchRequest
 
+logging.basicConfig(level=logging.WARNING, format="%(levelname)s: %(message)s")
 console = Console()
 
-def main():
+
+def parse_request() -> ResearchRequest:
+    parser = argparse.ArgumentParser(prog="main.py", description="PaperSleuth reads many research papers on a topic and explains what they show together.")
+    parser.add_argument("topic", nargs="?", help="the topic or question to research")
+    parser.add_argument("--level", choices=["new", "some", "expert"], default="expert", help="how well you know the topic (default expert)")
+    parser.add_argument("--known", default="", help="what you already know, or what you want to find out")
+    parser.add_argument("--papers", type=int, default=DEFAULT_PAPERS, help=f"papers to read (default {DEFAULT_PAPERS})")
+    args = parser.parse_args()
+    if not args.topic:
+        args.topic = Prompt.ask("What topic do you want to research?")
+        args.known = Prompt.ask("What do you already know, or want to find out? (Enter to skip)", default="", show_default=False)
+        args.papers = IntPrompt.ask("How many papers should it read?", default=DEFAULT_PAPERS)
+    if not args.topic.strip():
+        parser.error("the topic is empty")
+    if not MIN_PAPERS <= args.papers <= 100:
+        parser.error(f"the number of papers must be between {MIN_PAPERS} and 100")
+    return ResearchRequest(topic=args.topic.strip(), level=args.level, known=args.known.strip(), max_papers=args.papers)
+
+
+def main() -> int:
     try:
-        console.print("[bold cyan]Welcome to the Multi-Agent Book Writer![/]")
-        
-        use_default = Prompt.ask("Do you want to write the default 'UPI' book? (y/n)", choices=["y", "n"], default="y")
-        
-        if use_default.lower() == 'n':
-            custom_title = Prompt.ask("What is the title/topic of your book?")
-            custom_audience = Prompt.ask("Who is the target audience?", default="General readers")
-            custom_tone = Prompt.ask("What tone should the book have?", default="Professional and engaging")
-            
-            brief = BookBrief(
-                title=custom_title,
-                audience=custom_audience,
-                tone=custom_tone,
-                length_instructions="3 chapters, about 600-900 words each.",
-                citation_rules="Every fact, figure and date must have a numbered citation in the text, for example [1]. Each chapter ends with a reference list giving the source name, title and a working link. Prefer official sources and reputable news. Each chapter ends with one line starting with 'Takeaway:', placed before its reference list."
-            )
-        else:
-            brief = DEFAULT_BRIEF
-            
-        app = Orchestrator(brief)
-        app.run()
+        request = parse_request()
+        from orchestrator import Orchestrator  # slow import, so --help stays fast
+        return 0 if Orchestrator(request).run() else 1
     except KeyboardInterrupt:
-        print("\n\nOperation cancelled by user.")
+        console.print("\nCancelled.")
     except Exception as e:
-        print(f"\n\nAn error occurred: {e}")
+        console.print(f"\nError: {e}", style="red", markup=False)
+    return 1
+
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

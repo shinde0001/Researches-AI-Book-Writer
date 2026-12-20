@@ -1,120 +1,168 @@
-from config import BookBrief, MAX_REVISIONS
-from agents import PlannerAgent, ResearcherAgent, WriterAgent, EditorAgent, FactCheckerAgent
-from rich.console import Console
-from rich.panel import Panel
-import os
+import json
+import logging
 import pathlib
-from md2pdf.core import md2pdf
+import re
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+from typing import Dict, List, Optional
+
+from rich.console import Console
+from rich.markup import escape
+from rich.panel import Panel
+
+import report
+from agents import AnalystAgent, FactCheckerAgent, FinderAgent, ReaderAgent, WriterAgent
+from citations import all_sentences, cited_ids, find_problems, remove_sentences
+from config import MIN_PAPERS, READERS
+from models.analysis import FieldMap, GapReview, HiddenClue, Narrative, Point, ResearchRequest
+from models.paper import Paper
 
 console = Console()
+logger = logging.getLogger(__name__)
+
+HERE = pathlib.Path(__file__).resolve().parent
+TEXT_PARTS = ("short_answer", "simple_explanation", "deeper_explanation")
+
 
 class Orchestrator:
-    def __init__(self, brief: BookBrief):
-        self.brief = brief
-        self.planner = PlannerAgent()
-        self.researcher = ResearcherAgent()
+    def __init__(self, request: ResearchRequest):
+        self.request = request
+        self.finder = FinderAgent()
+        self.reader = ReaderAgent()
+        self.analyst = AnalystAgent()
         self.writer = WriterAgent()
-        self.editor = EditorAgent()
         self.fact_checker = FactCheckerAgent()
-        self.book_chapters = []
+        self.papers: List[Paper] = []
+        self.removed = 0
 
-    def run(self):
-        console.print(Panel(f"[bold cyan]📖 Multi-Agent Book Writer[/]\n[yellow]\"{self.brief.title}\"[/]", border_style="cyan"))
-        
-        # 1. PLAN
-        with console.status("[bold green]Phase 1: Planning book outline...[/]"):
-            outline = self.planner.plan(self.brief)
-            
-        if not outline or len(outline.chapters) != 3:
-            console.print("[red]❌ Planner failed to create a valid 3-chapter outline.[/]")
-            return
-            
-        console.print(f"[green]✓ Created outline:[/] {len(outline.chapters)} chapters.")
-        
-        # Process each chapter
-        for i, chapter_outline in enumerate(outline.chapters, 1):
-            console.print(f"\n[bold magenta]Processing Chapter {i}: {chapter_outline.title}[/]")
-            
-            # 2. RESEARCH
-            with console.status(f"[bold cyan]Phase 2: Researching data points for Chapter {i}...[/]"):
-                dossier = self.researcher.research_chapter(chapter_outline)
-                
-            console.print(f"[green]✓ Research dossier ready:[/] Found {len(dossier.sources)} verified sources.")
-            
-            # 3. WRITE & EDIT LOOP
-            chapter_draft = None
-            editor_feedback = None
-            for edit_round in range(MAX_REVISIONS + 1):
-                with console.status(f"[bold yellow]Phase 3: Writing Chapter {i} (Round {edit_round + 1})...[/]"):
-                    chapter_draft = self.writer.write_chapter(self.brief, chapter_outline, dossier, editor_feedback)
-                    
-                if not chapter_draft:
-                    console.print("[red]❌ Writer failed to generate chapter.[/]")
-                    return
-                    
-                with console.status(f"[bold magenta]Phase 4: Editing Chapter {i}...[/]"):
-                    edit_result = self.editor.review_chapter(self.brief, chapter_draft)
-                    
-                if not edit_result:
-                    console.print("[yellow]⚠️ Editor failed to review. Accepting draft as-is.[/]")
-                    break
-                    
-                if edit_result.status == 'approved':
-                    console.print(f"[green]✓ Chapter {i} approved by Editor.[/]")
-                    break
-                else:
-                    editor_feedback = "\\n".join(edit_result.feedback)
-                    console.print(f"[yellow]⚠️ Revision needed (Round {edit_round + 1}):[/]\n{editor_feedback}")
-                    if edit_round == MAX_REVISIONS - 1:
-                        console.print(f"[yellow]⚠️ Max revisions reached. Forcing acceptance.[/]")
-            
-            # 4. FACT CHECK
-            with console.status(f"[bold blue]Phase 5: Fact-checking Chapter {i}...[/]"):
-                fc_result = self.fact_checker.verify_citations(chapter_draft)
-                
-            if fc_result.status == 'approved':
-                console.print(f"[green]✓ All citations in Chapter {i} verified![/]")
-            else:
-                failed = len(fc_result.failed_citations)
-                console.print(f"[red]⚠️ Fact-check flagged {failed} citations as unsupported/broken.[/]")
-                for item in fc_result.details:
-                    if not item.claim_supported or not item.url_accessible:
-                        console.print(f"  - Citation [{item.citation_id}]: {item.notes}")
-                console.print("[yellow]Note: Proceeding with warnings as per orchestrator config.[/]")
-                
-            self.book_chapters.append(chapter_draft)
+    def run(self) -> Optional[pathlib.Path]:
+        """Returns the folder holding the report, or None if no report was written."""
+        console.print(Panel(f"[bold cyan]PaperSleuth[/]\n[yellow]{escape(self.request.topic)}[/]", border_style="cyan"))
 
-        # 5. ASSEMBLE
-        self._assemble_book()
-        
-    def _assemble_book(self):
-        console.print("\n[bold green]📚 Assembling final book...[/]")
-        output_dir = os.path.join(os.path.dirname(__file__), 'output')
-        os.makedirs(output_dir, exist_ok=True)
-        
-        filepath = os.path.join(output_dir, 'book.md')
-        
-        with open(filepath, 'w') as f:
-            f.write(f"# {self.brief.title}\n\n")
-            
-            for i, chapter in enumerate(self.book_chapters, 1):
-                f.write(f"## Chapter {i}\n\n")
-                f.write(chapter.content)
-                f.write("\n\n### References\n")
-                for ref in chapter.references:
-                    f.write(f"[{ref.citation_id}] {ref.source_name}: *{ref.title}* - {ref.url}\n")
-                f.write("\n\n---\n\n")
-                
-        pdf_path = os.path.join(output_dir, 'book.pdf')
-        css_path = os.path.join(os.path.dirname(__file__), 'style.css')
+        with console.status("[cyan]1/5 Searching for papers and screening them...[/]"):
+            chosen, found, queries = self.finder.find(self.request)
+        console.print(f"[green]✓[/] Found {found} papers, chose {len(chosen)} to read.")
+        if len(chosen) < MIN_PAPERS:
+            return self._stop(f"Only {len(chosen)} relevant papers were found, and at least {MIN_PAPERS} are needed. Try a broader topic.")
+
+        self._read_all(chosen)
+        if len(self.papers) < MIN_PAPERS:
+            return self._stop(f"Only {len(self.papers)} papers could be read, and at least {MIN_PAPERS} are needed.")
+        folder = self._make_folder()
+        self._save_notes(folder)
+
+        with console.status("[cyan]3/5 Comparing the papers...[/]"):
+            field = self.analyst.map_field(self.request, self.papers)
+            gaps = self.analyst.find_gaps(self.request, self.papers)
+            clues = self.analyst.find_clues(self.request, self.papers)
+        if not field or not gaps:
+            return self._stop(f"The analysis failed. The paper notes are saved in {folder}")
+
+        with console.status("[cyan]4/5 Checking every point against the papers...[/]"):
+            clues = self._check_analysis(field, gaps, clues)
+            for clue in clues:
+                self.analyst.check_novelty(clue)
+        console.print(f"[green]✓[/] {len(gaps.pending)} open questions and {len(clues)} hidden clues passed the check. "
+                      f"{self.removed} unsupported points removed.")
+
+        with console.status("[cyan]5/5 Writing and checking the explanation...[/]"):
+            story = self._write_story(field, gaps, clues)
+        if not story:
+            return self._stop(f"The writer failed. The paper notes are saved in {folder}")
+
+        markdown = report.build(self.request, self.papers, found, queries, field, gaps, clues, story, self.removed)
         try:
-            console.print("[cyan]Converting Markdown to PDF...[/]")
-            md2pdf(pathlib.Path(pdf_path), md=pathlib.Path(filepath), css=pathlib.Path(css_path))
-            pdf_success = True
+            report.save(markdown, folder, HERE / "style.css")
         except Exception as e:
-            console.print(f"[red]⚠️ Failed to generate PDF: {e}[/]")
-            pdf_success = False
-            
-        console.print(f"[bold green]✨ Done! Book saved to: {filepath}[/]")
-        if pdf_success:
-            console.print(f"[bold green]📄 PDF also saved to: {pdf_path}[/]")
+            console.print(f"[yellow]The PDF could not be made: {escape(str(e))}[/]")
+        console.print(f"[bold green]✓ Report saved in {escape(str(folder))}[/]")
+        return folder
+
+    def _stop(self, reason: str) -> None:
+        console.print(f"[red]✗ {escape(reason)}[/]")
+
+    def _read_all(self, chosen: List[Paper]) -> None:
+        def read(paper):
+            try:
+                return self.reader.read(self.request, paper)
+            except Exception as e:
+                logger.warning(f"Could not read '{paper.title}': {e}")
+                return False
+
+        usable = []
+        with console.status("[cyan]2/5 Reading papers...[/]") as status, ThreadPoolExecutor(READERS) as pool:
+            for n, (paper, ok) in enumerate(zip(chosen, pool.map(read, chosen)), 1):
+                status.update(f"[cyan]2/5 Reading papers... {n} of {len(chosen)}[/]")
+                if ok:
+                    usable.append(paper)
+        self.papers = usable
+        full = sum(p.full_text for p in usable)
+        console.print(f"[green]✓[/] Read {len(usable)} papers: {full} in full, {len(usable) - full} from the abstract only.")
+
+    def _make_folder(self) -> pathlib.Path:
+        slug = re.sub(r"[\W_]+", "-", self.request.topic.lower()).strip("-")[:50] or "topic"
+        folder = HERE / "output" / f"{slug}-{datetime.now():%Y%m%d-%H%M%S}"
+        folder.mkdir(parents=True)
+        return folder
+
+    def _save_notes(self, folder: pathlib.Path) -> None:
+        notes = [{"number": i, **p.model_dump()} for i, p in enumerate(self.papers, 1)]
+        (folder / "paper_notes.json").write_text(json.dumps(notes, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    def _supported(self, points: List[Point]) -> List[Point]:
+        """The points whose papers exist and back them up."""
+        valid = [p for p in points if p.papers and all(1 <= i <= len(self.papers) for i in p.papers)]
+        verdicts = self.fact_checker.check([(p.text, p.papers) for p in valid], self.papers)
+        kept = [p for p, (ok, _) in zip(valid, verdicts) if ok]
+        self.removed += len(points) - len(kept)
+        return kept
+
+    def _check_analysis(self, field: FieldMap, gaps: GapReview, clues: List[HiddenClue]) -> List[HiddenClue]:
+        """Drops unsupported points in place and returns the clues that still have enough evidence."""
+        for theme in field.themes:
+            theme.papers = sorted({i for i in theme.papers if 1 <= i <= len(self.papers)})
+        good = self._supported([t.focus for t in field.themes] + field.settled + field.disagreements
+                               + [q.gap for q in gaps.pending] + gaps.strengths + gaps.weaknesses
+                               + [e for c in clues for e in c.evidence])
+        ok = {id(p) for p in good}
+        field.themes = [t for t in field.themes if id(t.focus) in ok and t.papers]
+        # One paper alone does not settle anything, and cannot disagree with itself.
+        field.settled = [p for p in field.settled if id(p) in ok and len(set(p.papers)) > 1]
+        field.disagreements = [p for p in field.disagreements if id(p) in ok and len(set(p.papers)) > 1]
+        gaps.pending = [q for q in gaps.pending if id(q.gap) in ok]
+        gaps.strengths = [p for p in gaps.strengths if id(p) in ok]
+        gaps.weaknesses = [p for p in gaps.weaknesses if id(p) in ok]
+        for clue in clues:
+            clue.evidence = [e for e in clue.evidence if id(e) in ok]
+        return [c for c in clues if len(c.evidence) > 1 and len({i for e in c.evidence for i in e.papers}) > 1]
+
+    def _write_story(self, field: FieldMap, gaps: GapReview, clues: List[HiddenClue]) -> Optional[Narrative]:
+        """Write, check, revise once, then remove whatever still fails."""
+        analysis = json.dumps({"field": field.model_dump(), "gaps": gaps.model_dump(),
+                               "hidden_clues_unproven": [c.title for c in clues]}, ensure_ascii=False)
+        story = self.writer.write(self.request, self.papers, analysis)
+        if not story:
+            return None
+        problems = self._story_problems(story)
+        if problems:
+            revised = self.writer.write(self.request, self.papers, analysis, story, problems)
+            if revised:
+                story, problems = revised, self._story_problems(revised)
+        self.removed += len(problems)
+        for part in TEXT_PARTS:
+            setattr(story, part, remove_sentences(getattr(story, part), set(problems)))
+        if not all(getattr(story, part) for part in TEXT_PARTS):
+            logger.warning("A written section lost all its sentences in the source check.")
+        seen = set()
+        story.reading_path = [s for s in story.reading_path
+                              if 1 <= s.paper <= len(self.papers) and not (s.paper in seen or seen.add(s.paper))]
+        return story
+
+    def _story_problems(self, story: Narrative) -> Dict[str, str]:
+        text = "\n".join(getattr(story, part) for part in TEXT_PARTS)
+        problems = find_problems(text, len(self.papers))
+        claims = [(s, sorted(cited_ids(s))) for s in all_sentences(text) if cited_ids(s) and s not in problems]
+        for (sentence, _), (ok, reason) in zip(claims, self.fact_checker.check(claims, self.papers)):
+            if not ok:
+                problems[sentence] = reason
+        return problems

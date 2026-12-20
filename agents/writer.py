@@ -1,34 +1,20 @@
-import os
+from typing import Dict, List, Optional
+
 from .base_agent import BaseAgent
-from models.brief import BookBrief
-from models.outline import ChapterOutline
-from models.research import ResearchDossier
-from models.chapter import ChapterDraft
-from typing import Optional
+from models.analysis import Narrative, ResearchRequest
+from models.paper import Paper, numbered
+
 
 class WriterAgent(BaseAgent):
+    """Writes the explanations, from simple to deep."""
+
     def __init__(self):
-        super().__init__(temperature=0.7)
-        prompt_path = os.path.join(os.path.dirname(__file__), '..', 'prompts', 'writer_system.txt')
-        with open(prompt_path, 'r') as f:
-            self.system_instruction = f.read()
-            
-    def write_chapter(self, brief: BookBrief, outline: ChapterOutline, dossier: ResearchDossier, previous_feedback: Optional[str] = None) -> ChapterDraft:
-        prompt = f"""
-Book Title: {brief.title}
-Tone Rules: {brief.tone}
-Citation Rules: {brief.citation_rules}
+        super().__init__(temperature=0.5)
 
-Chapter Title: {outline.title}
-Themes to cover: {', '.join(outline.themes)}
-Target Word Count: {outline.target_words} words.
-
-RESEARCH DOSSIER (Use these facts and cite them!):
-"""
-        for i, source in enumerate(dossier.sources):
-            prompt += f"- Fact {i+1}: {source.fact} (Source: {source.source_name}, URL: {source.source_url})\n"
-            
-        if previous_feedback:
-            prompt += f"\n\nPREVIOUS EDITOR FEEDBACK TO FIX:\n{previous_feedback}\n"
-            
-        return self.generate_structured(prompt, self.system_instruction, ChapterDraft)
+    def write(self, request: ResearchRequest, papers: List[Paper], analysis: str,
+              previous: Optional[Narrative] = None, problems: Optional[Dict[str, str]] = None) -> Optional[Narrative]:
+        prompt = f"{request.as_prompt()}\n\nPAPER NOTES:\n{numbered(papers)}\n\nANALYSIS:\n{analysis}"
+        if previous and problems:
+            listed = "\n".join(f'- "{sentence}": {reason}' for sentence, reason in problems.items())
+            prompt += f"\n\nYOUR PREVIOUS DRAFT:\n{previous.model_dump_json()}\n\nPROBLEMS TO FIX:\n{listed}"
+        return self.ask("writer", prompt, Narrative)

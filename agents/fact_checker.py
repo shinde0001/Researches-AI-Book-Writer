@@ -1,75 +1,32 @@
-import os
+from typing import Dict, List, Tuple
+
 from .base_agent import BaseAgent
-from models.chapter import ChapterDraft
-from models.review import FactCheckResult, FactCheckItem
-from tools.url_reader import read_url
-import logging
-from pydantic import BaseModel
+from models.analysis import ClaimVerdicts
+from models.paper import Paper
 
-logger = logging.getLogger(__name__)
+BATCH = 8
 
-class FactCheckSingle(BaseModel):
-    supported: bool
-    notes: str
 
 class FactCheckerAgent(BaseAgent):
+    """Checks claims against the abstracts and word-for-word quotes of the papers they cite."""
+
     def __init__(self):
-        super().__init__(temperature=0.1) # low temp for strict fact checking
-        prompt_path = os.path.join(os.path.dirname(__file__), '..', 'prompts', 'fact_checker_system.txt')
-        with open(prompt_path, 'r') as f:
-            self.system_instruction = f.read()
-            
-    def verify_citations(self, chapter: ChapterDraft) -> FactCheckResult:
-        details = []
-        failed_citations = []
-        
-        for ref in chapter.references:
-            logger.info(f"Fact-checking citation [{ref.citation_id}] at {ref.url}")
-            
-            content = read_url(ref.url)
-            
-            if not content:
-                logger.warning(f"Failed to access URL for citation [{ref.citation_id}]")
-                details.append(FactCheckItem(
-                    citation_id=ref.citation_id,
-                    url_accessible=False,
-                    claim_supported=False,
-                    notes="URL was inaccessible or returned no main content."
-                ))
-                failed_citations.append(ref.citation_id)
-                continue
-                
-            # URL accessible, now check the claim
-            # We pass the chapter content and the reference to LLM
-            prompt = f"Chapter Text:\n{chapter.content}\n\nCitation ID to verify: [{ref.citation_id}]\n\nSource Content from URL:\n{content[:5000]}"
-            
-            eval_result = self.generate_structured(prompt, self.system_instruction, FactCheckSingle)
-            
-            if not eval_result:
-                # LLM failed to evaluate
-                details.append(FactCheckItem(
-                    citation_id=ref.citation_id,
-                    url_accessible=True,
-                    claim_supported=False,
-                    notes="Failed to evaluate claim support."
-                ))
-                failed_citations.append(ref.citation_id)
-                continue
-                
-            details.append(FactCheckItem(
-                citation_id=ref.citation_id,
-                url_accessible=True,
-                claim_supported=eval_result.supported,
-                notes=eval_result.notes
-            ))
-            
-            if not eval_result.supported:
-                failed_citations.append(ref.citation_id)
-                
-        status = 'approved' if len(failed_citations) == 0 else 'revision_needed'
-        
-        return FactCheckResult(
-            status=status,
-            failed_citations=failed_citations,
-            details=details
-        )
+        super().__init__(temperature=0.0)
+        self._verdicts: Dict[Tuple[str, Tuple[int, ...]], Tuple[bool, str]] = {}
+
+    def check(self, claims: List[Tuple[str, List[int]]], papers: List[Paper]) -> List[Tuple[bool, str]]:
+        """One (supported, reason) per (text, paper numbers) claim. Numbers must already be valid."""
+        keys = [(text, tuple(sorted(set(ids)))) for text, ids in claims]
+        new = [k for k in dict.fromkeys(keys) if k not in self._verdicts]
+        for start in range(0, len(new), BATCH):
+            batch = new[start:start + BATCH]
+            cited = sorted({i for _, ids in batch for i in ids})
+            evidence = "\n\n".join(f"PAPER [{i}]\n{papers[i - 1].evidence()}" for i in cited)
+            listed = "\n".join(f"{n}. {text} (cites {list(ids)})" for n, (text, ids) in enumerate(batch, 1))
+            result = self.ask("fact_checker", f"EVIDENCE:\n{evidence}\n\nCLAIMS:\n{listed}", ClaimVerdicts)
+            if not result:
+                raise RuntimeError("The fact-checker got no answer from the model. Stopping instead of publishing unchecked claims.")
+            verdicts = {v.claim_number: (v.supported, v.notes) for v in result.verdicts}
+            for n, key in enumerate(batch, 1):
+                self._verdicts[key] = verdicts.get(n, (False, "no verdict was returned"))
+        return [self._verdicts[k] for k in keys]

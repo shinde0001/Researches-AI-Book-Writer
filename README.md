@@ -1,119 +1,158 @@
-# 🤖 Researches AI Book Writer
+# PaperSleuth
 
-![Python](https://img.shields.io/badge/Python-3.10%2B-blue?style=for-the-badge&logo=python)
-![Gemini API](https://img.shields.io/badge/Gemini_3.5_Flash_Lite-Powered-orange?style=for-the-badge&logo=google)
-![License](https://img.shields.io/badge/License-MIT-green?style=for-the-badge)
+**A multi-agent research assistant that reads the papers, then shows you what they miss.**
 
-An automated, multi-agent artificial intelligence pipeline that researches, writes, edits, and fact-checks entire books on any given topic. Using a Directed Acyclic Graph (DAG) architecture, specialized AI agents collaborate to scrape the live internet for verified facts and generate a beautifully formatted Markdown and PDF book.
+![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
+![Gemini](https://img.shields.io/badge/LLM-Gemini-orange)
+![Sources](https://img.shields.io/badge/sources-OpenAlex%20%7C%20arXiv-green)
 
----
+Give PaperSleuth any research topic. It finds relevant papers, reads them in full where a free PDF exists, compares them, and writes a cited report. The report covers what is settled, what is disputed, what is still open, and which ideas only appear when papers are read side by side.
 
-## ✨ Features
+It is useful whether you are new to a topic or already know it well and want to find the next question.
 
-- **Interactive Dynamic Prompts:** CLI asks for a custom Topic, Target Audience, and Tone, ensuring the book adapts to your exact specifications.
-- **Live Internet Research:** Integrates `DuckDuckGo` and `Trafilatura` to scrape up to 15,000 characters from web pages and Wikipedia, ensuring the book is based on real facts, not just LLM memory.
-- **Strict Fact-Checking:** An independent Fact-Checker agent cross-references the Writer's claims against the original URLs.
-- **Automatic PDF Generation:** Converts the final markdown draft into a beautifully formatted, print-ready PDF using custom typography and CSS.
-- **Resilient Rate-Limiting:** Built-in global 15-second delays and exponential backoff retry logic to seamlessly operate within the Google Gemini Free Tier quotas (15 requests/min).
+## What you get
 
----
+| Section | What it tells you |
+|---|---|
+| **Short answer, simple and deeper explanations** | The topic at three levels of detail |
+| **Where the focus is, and why** | The main themes, how many of the papers work on each, and what draws attention there |
+| **Settled and disputed** | What several papers agree on, and where results conflict |
+| **Still pending** | Open questions, why they are open, and a concrete next step for each |
+| **Good and weak** | Strengths and weaknesses across the papers |
+| **Hidden clues** | Testable ideas that link two or more papers, with a check for existing work |
+| **Reading order** | Where to start, plus links to every paper used |
 
-## 🏗️ System Architecture
+### Example
 
-The application relies on a centralized **Orchestrator** that manages the state machine and passes data between 5 specialized agents.
+From a real run on *"Why do large language models hallucinate, and does retrieval augmented generation fix it?"*, which found 137 papers and read 25, 24 of them in full:
 
-```mermaid
-graph TD
-    User([User CLI Input]) --> O[Orchestrator]
-    O --> P[Planner Agent]
-    P --> |Generates 3-Chapter Outline| O
-    
-    O --> R[Researcher Agent]
-    R <--> |Scrapes DuckDuckGo & Wikipedia| Web((Live Internet))
-    R --> |Returns Verified Dossier| O
-    
-    O --> W[Writer Agent]
-    W --> |Drafts Chapter w/ Citations| O
-    
-    O --> E[Editor Agent]
-    E --> |Approves or Rejects Draft| W
-    
-    O --> F[Fact-Checker Agent]
-    F --> |Verifies URLs & Claims| O
-    
-    O --> |Compiles Chapters| PDF[book.pdf & book.md]
-```
+> **Where papers disagree:** Some studies find that adding random or irrelevant documents reduces attention focus and harms generation, while others report that adding irrelevant documents avoids entropy collapse and improves performance. [3][18]
 
-### The Agents
-1. **Planner:** Designs a structured outline with specific data points needed for research.
-2. **Researcher:** Aggressively scrapes the web, extracts exact facts, and saves the URLs.
-3. **Writer:** Writes the prose using ONLY the provided facts. Handles inline citations.
-4. **Editor:** Enforces word count, tone, and formatting rules. Can reject drafts back to the Writer up to 3 times.
-5. **Fact-Checker:** Re-downloads cited URLs to ensure the Writer didn't hallucinate facts.
+## Quick start
 
----
+You need Python 3.10 or later and a [Gemini API key](https://aistudio.google.com/apikey).
 
-## 🚀 Installation & Setup
-
-1. **Clone the repository:**
 ```bash
 git clone https://github.com/shinde0001/multi-agent-system-.git
 cd multi-agent-system-
-```
-
-2. **Set up the virtual environment (Recommended):**
-```bash
 python3 -m venv venv
 source venv/bin/activate
-```
-
-3. **Install dependencies:**
-```bash
 pip install -r requirements.txt
 ```
 
-4. **Add your API Key:**
-Create a `.env` file in the root directory and add your Google Gemini API key:
+Create a file named `.env` in the project folder:
+
 ```ini
 GEMINI_API_KEY="your_api_key_here"
 ```
 
----
-
-Run the orchestrator from the project root:
+Then run it:
 
 ```bash
-# If you just cloned the repo:
-cd multi-agent-system-
-
-# Run the pipeline:
 python3 main.py
 ```
 
-### 💡 Interactive CLI Example
+PaperSleuth asks for your topic, what you already know or want to find out, and how many papers to read. It writes for an expert reader unless you choose another `--level`.
 
-When you run `main.py`, you will be prompted for inputs. Here is an example of what to type for optimal results:
+## Usage
 
-```text
-Welcome to the Multi-Agent Book Writer!
-Do you want to write the default 'UPI' book? (y/n) [y/n] (y): n
-What is the title/topic of your book?: Quantum Computing Applications in Modern Cryptography
-Who is the target audience? (General readers): Computer Science Researchers & Cybersecurity Engineers
-What tone should the book have? (Professional and engaging): Technical, academic, and rigorous
+You can also give everything in one command:
+
+```bash
+python3 main.py "gut microbiome and depression" \
+  --known "I know the animal studies. What is missing in humans?" \
+  --papers 40
 ```
 
-### Step-by-Step Workflow:
-1. **Choose Topic Mode:** Select `y` to generate the default UPI payments research book, or `n` to enter custom parameters.
-2. **Provide Details:** Enter your desired **Topic**, **Target Audience**, and **Tone** when prompted.
-3. **Watch the Agents:** The system will autonomously plan chapters, scrape search engines & Wikipedia for facts, write text with citations, run editorial quality checks, and fact-check references.
-4. **Access Generated Book:** Once completed, your full book is exported to `output/book.md` and styled `output/book.pdf`.
+| Option | Meaning | Default |
+|---|---|---|
+| `topic` | The topic or question to research | asked when you run it |
+| `--level` | How well you know the topic: `new`, `some` or `expert` | `expert` |
+| `--known` | What you already know, or want to find out | empty |
+| `--papers` | How many papers to read, from 5 to 100 | `25` |
 
----
+Each run gets its own folder in `output/`:
 
-## 🛠️ Built With
-- **[Google GenAI SDK](https://ai.google.dev/)** - LLM engine (`gemini-3.5-flash-lite`)
-- **[Pydantic](https://docs.pydantic.dev/)** - Enforces strict JSON structures between agents
-- **[DuckDuckGo Search](https://pypi.org/project/duckduckgo-search/)** - Live web search
-- **[Trafilatura](https://trafilatura.readthedocs.io/)** - High-speed web scraping
-- **[md2pdf](https://github.com/jmaupetit/md2pdf)** - Automated PDF rendering
-- **[Rich](https://github.com/Textualize/rich)** - Beautiful terminal UI
+| File | Contents |
+|---|---|
+| `report.pdf` | The report, ready to read or share |
+| `report.md` | The same report in Markdown |
+| `paper_notes.json` | Structured notes on each paper, with the supporting quotes |
+
+## How it works
+
+```mermaid
+graph TD
+    U([Your topic and what you know]) --> F[Finder]
+    F -->|relevant papers| R[Reader]
+    R -->|notes with verified quotes| A[Analyst]
+    A -->|themes, gaps, hidden clues| C[Fact-checker]
+    C -->|supported points| N[Novelty check]
+    N --> W[Writer]
+    W -->|draft| C2[Fact-checker]
+    C2 -->|problems to fix, once| W
+    C2 --> O([Report and notes])
+```
+
+| Agent | Job |
+|---|---|
+| **Finder** | Plans the searches, queries OpenAlex and arXiv, and picks the most relevant papers, keeping room for recent work |
+| **Reader** | Reads each paper and records its findings, limitations and stated future work |
+| **Analyst** | Compares all the papers, then searches again to see whether each hidden clue has already been studied |
+| **Fact-checker** | Checks claims against the papers they cite |
+| **Writer** | Explains the results at the right level for the reader |
+
+## How it stays grounded
+
+These rules are enforced in code, not left to the model:
+
+- **Real quotes only.** A finding is dropped if its supporting quote is not in the paper.
+- **No invented sources.** Only papers that were read can be cited. Links come from the databases, not the model.
+- **More than one paper.** A "settled" point or a hidden clue needs at least two papers.
+- **Unsupported claims are removed.** The report says how many were.
+- **No evidence, no report.** With fewer than 5 relevant papers, it stops instead of writing from memory.
+
+## Configuration
+
+These optional settings go in `.env`:
+
+| Setting | Purpose | Default |
+|---|---|---|
+| `GEMINI_MODEL` | The Gemini model to use | `gemini-3.5-flash-lite` |
+| `GEMINI_MIN_DELAY_SECONDS` | The shortest gap between Gemini calls. Raise it if you see 429 errors | `4` |
+| `OPENALEX_API_KEY` | Your own OpenAlex key, for a larger search allowance | none |
+
+## Limitations
+
+- **It reads a sample, not the whole field.** "Pending" and "not found" mean not seen in the papers or searches of that run.
+- **Some papers are read from the abstract only**, usually because they are behind a paywall. The report marks them.
+- **Hidden clues are ideas to test, not findings.**
+- **The fact-checking is done by AI.** Open the original paper before you rely on a claim.
+- **Paper quality is not scored.** A little-known preprint can count as much as a major journal article.
+- **Free services have limits.** Gemini and OpenAlex both restrict how much you can use without paying.
+
+## Project structure
+
+```text
+main.py            Command line
+orchestrator.py    Runs the steps in order
+agents/            The five agents
+prompts/           Instructions for each agent task
+tools/             Paper search and PDF reading
+models/            Data structures passed between agents
+citations.py       Quote and citation rules
+report.py          Markdown and PDF output
+tests/             Automated tests
+```
+
+Run the tests with:
+
+```bash
+python3 -m unittest discover -s tests
+```
+
+## Built with
+
+[Google Gen AI SDK](https://github.com/googleapis/python-genai), [OpenAlex](https://openalex.org), [arXiv](https://arxiv.org), [pypdf](https://github.com/py-pdf/pypdf), [Pydantic](https://docs.pydantic.dev), [md2pdf](https://github.com/jmaupetit/md2pdf) and [Rich](https://github.com/Textualize/rich).
+
+Thank you to arXiv for use of its open access interoperability.

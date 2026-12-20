@@ -1,20 +1,18 @@
-from pydantic import BaseModel
+import os
 
-class BookBrief(BaseModel):
-    title: str
-    audience: str
-    tone: str
-    length_instructions: str
-    citation_rules: str
+import dotenv
 
-# Our default brief from the assignment
-DEFAULT_BRIEF = BookBrief(
-    title="Pay Me on UPI: How Digital Payments Changed Small Business in India",
-    audience="First-time small-business owners in India",
-    tone="Friendly, clear and encouraging, as if a mentor is explaining things to a new shop owner. Plain English with no jargon; explain any technical term the first time it appears. The same tone and voice across all three chapters.",
-    length_instructions="3 chapters, about 600-900 words each.",
-    citation_rules="Every fact, figure and date must have a numbered citation in the text, for example [1]. Each chapter ends with a reference list giving the source name, title and a working link. Prefer official sources (NPCI, RBI, gov) and reputable news. Each chapter ends with one line starting with 'Takeaway:', placed before its reference list."
-)
+dotenv.load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"), override=True)
 
-MAX_REVISIONS = 2
-MODEL_NAME = "gemini-3.5-flash-lite"
+MODEL_NAME = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
+# Smallest gap between Gemini calls. Raise it if you see 429 errors.
+MIN_DELAY_SECONDS = float(os.environ.get("GEMINI_MIN_DELAY_SECONDS", "4"))
+# Optional. OpenAlex works without a key, with a smaller daily allowance.
+OPENALEX_API_KEY = os.environ.get("OPENALEX_API_KEY", "")
+
+DEFAULT_PAPERS = 25       # papers read per report
+MIN_PAPERS = 5            # with fewer relevant papers than this, no report is written
+RECENT_YEARS = 2          # what counts as recent
+MAX_PAPER_CHARS = 120000  # text read per paper
+MAX_PDF_PAGES = 50
+READERS = 4               # papers read at the same time

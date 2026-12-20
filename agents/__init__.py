@@ -1,13 +1,7 @@
-from .planner import PlannerAgent
-from .researcher import ResearcherAgent
-from .writer import WriterAgent
-from .editor import EditorAgent
+from .analyst import AnalystAgent
 from .fact_checker import FactCheckerAgent
+from .finder import FinderAgent
+from .reader import ReaderAgent
+from .writer import WriterAgent
 
-__all__ = [
-    'PlannerAgent',
-    'ResearcherAgent',
-    'WriterAgent',
-    'EditorAgent',
-    'FactCheckerAgent'
-]
+__all__ = ['AnalystAgent', 'FactCheckerAgent', 'FinderAgent', 'ReaderAgent', 'WriterAgent']
